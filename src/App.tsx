@@ -1,45 +1,46 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Lock, Play, Plus, Search } from 'lucide-react';
-import { AdminDashboardModal } from './components/AdminDashboardModal';
+import { Lock, Play, Search, SlidersHorizontal } from 'lucide-react';
+import { AdminConsole } from './components/AdminConsole';
+import { AdminLoginModal } from './components/AdminLoginModal';
 import { GameCard } from './components/GameCard';
 import { GamePlayerModal } from './components/GamePlayerModal';
 import { PosterImage } from './components/PosterImage';
 import {
-  adminCreateGame,
   adminDeleteGame,
-  adminSeedStarterGames,
-  adminUpdateGame,
-  fetchGames,
+  fetchPublicCatalog,
   logoutAdmin,
   recordGamePlay,
 } from './lib/gameApi';
 import {
+  DEFAULT_STOREFRONT_SETTINGS,
   GAME_GENRES,
   HERO_FALLBACK_POSTER,
-  type GameFormInput,
   type GameGenre,
   type GameRecord,
+  type StorefrontSettings,
 } from './types/game';
 
-type SortOption = 'newest' | 'popular' | 'alpha';
+type SortOption = 'featured' | 'newest' | 'popular' | 'alpha';
 
 export default function App() {
   const [games, setGames] = useState<GameRecord[]>([]);
+  const [settings, setSettings] = useState<StorefrontSettings>(DEFAULT_STOREFRONT_SETTINGS);
   const [loadingGames, setLoadingGames] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   // Admin session token kept strictly in React memory (never localStorage/sessionStorage)
   const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'storefront' | 'admin'>('storefront');
+  const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [adminEditingGame, setAdminEditingGame] = useState<GameRecord | null>(null);
 
-  // Public browsing controls
+  // Storefront browsing state
   const [selectedGenre, setSelectedGenre] = useState<GameGenre | 'All'>('All');
   const [searchQuery, setSearchQuery] = useState('');
-  const [sortBy, setSortBy] = useState<SortOption>('newest');
+  const [sortBy, setSortBy] = useState<SortOption>('featured');
 
-  // Modals
-  const [adminOpen, setAdminOpen] = useState(false);
-  const [editingGame, setEditingGame] = useState<GameRecord | null>(null);
+  // Fullscreen Game Player
   const [activeGame, setActiveGame] = useState<GameRecord | null>(null);
 
   const showNotice = useCallback((msg: string) => {
@@ -52,8 +53,9 @@ export default function App() {
   const loadCatalog = useCallback(async () => {
     setLoadError(null);
     try {
-      const list = await fetchGames();
-      setGames(list);
+      const data = await fetchPublicCatalog();
+      setGames(data.games);
+      setSettings(data.settings);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Failed to load games.');
     } finally {
@@ -61,17 +63,29 @@ export default function App() {
     }
   }, []);
 
+  const openAdminAccess = useCallback(
+    (editTarget: GameRecord | null = null) => {
+      setAdminEditingGame(editTarget);
+      if (adminToken) {
+        setViewMode('admin');
+      } else {
+        setLoginModalOpen(true);
+      }
+    },
+    [adminToken]
+  );
+
   useEffect(() => {
     void loadCatalog();
     if (window.location.hash === '#admin') {
-      setAdminOpen(true);
+      openAdminAccess(null);
     }
     const onFocus = () => {
       void loadCatalog();
     };
     const onHashChange = () => {
       if (window.location.hash === '#admin') {
-        setAdminOpen(true);
+        openAdminAccess(null);
       }
     };
     window.addEventListener('focus', onFocus);
@@ -80,7 +94,7 @@ export default function App() {
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('hashchange', onHashChange);
     };
-  }, [loadCatalog]);
+  }, [loadCatalog, openAdminAccess]);
 
   // Open shared game link (?game=<id>) automatically once games load
   useEffect(() => {
@@ -97,33 +111,24 @@ export default function App() {
 
   const handleAdminAuthenticated = (token: string) => {
     setAdminToken(token);
-    showNotice('Admin dashboard unlocked.');
+    setLoginModalOpen(false);
+    setViewMode('admin');
+    showNotice('Admin Console unlocked.');
   };
 
   const handleAdminLogout = async () => {
     const tokenToRevoke = adminToken;
     setAdminToken(null);
-    setEditingGame(null);
-    setAdminOpen(false);
+    setAdminEditingGame(null);
+    setViewMode('storefront');
+    if (window.location.hash === '#admin') {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
     await logoutAdmin(tokenToRevoke);
-    showNotice('Admin dashboard locked.');
+    showNotice('Admin Console locked.');
   };
 
-  const handleSubmitGame = async (input: GameFormInput, existing: GameRecord | null) => {
-    if (!adminToken) {
-      throw new Error('Admin login required.');
-    }
-    if (existing) {
-      const updated = await adminUpdateGame(adminToken, existing.id, input);
-      showNotice(`Updated "${updated.title}".`);
-    } else {
-      const created = await adminCreateGame(adminToken, input);
-      showNotice(`Published "${created.title}" for all players.`);
-    }
-    await loadCatalog();
-  };
-
-  const handleDeleteGame = async (game: GameRecord) => {
+  const handleDeleteFromStorefront = async (game: GameRecord) => {
     if (!adminToken) return;
     await adminDeleteGame(adminToken, game.id);
     if (activeGame?.id === game.id) {
@@ -133,29 +138,17 @@ export default function App() {
     await loadCatalog();
   };
 
-  const handleSeedStarter = async () => {
-    if (!adminToken) return;
-    const updatedList = await adminSeedStarterGames(adminToken);
-    setGames(updatedList);
-    showNotice('Loaded 5 playable starter games.');
-  };
-
   const handlePlayGame = (game: GameRecord) => {
     setActiveGame(game);
-    void recordGamePlay(game.id)
-      .then((updated) => {
-        if (!updated) return;
-        setGames((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
-        setActiveGame((cur) => (cur && cur.id === updated.id ? updated : cur));
-      })
-      .catch(() => {
-        // Non-blocking play counter
-      });
-  };
-
-  const openAdminForEdit = (game: GameRecord) => {
-    setEditingGame(game);
-    setAdminOpen(true);
+    if (game.status === 'published') {
+      void recordGamePlay(game.id)
+        .then((updated) => {
+          if (!updated) return;
+          setGames((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
+          setActiveGame((cur) => (cur && cur.id === updated.id ? updated : cur));
+        })
+        .catch(() => {});
+    }
   };
 
   const featuredGame = useMemo(() => {
@@ -175,11 +168,9 @@ export default function App() {
   const filteredGames = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = games.filter((g) => {
-      if (selectedGenre !== 'All' && g.genre !== selectedGenre) {
-        return false;
-      }
+      if (selectedGenre !== 'All' && g.genre !== selectedGenre) return false;
       if (q) {
-        const hay = `${g.title} ${g.genre} ${g.description}`.toLowerCase();
+        const hay = `${g.title} ${g.genre} ${g.tags} ${g.description}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -188,16 +179,61 @@ export default function App() {
     return [...list].sort((a, b) => {
       if (sortBy === 'popular') return b.playCount - a.playCount;
       if (sortBy === 'alpha') return a.title.localeCompare(b.title);
-      return b.createdAt - a.createdAt;
+      if (sortBy === 'newest') return b.createdAt - a.createdAt;
+      return b.sortOrder - a.sortOrder || b.createdAt - a.createdAt;
     });
   }, [games, selectedGenre, searchQuery, sortBy]);
+
+  // Full-Page Single-Admin E-Commerce Data Management Console
+  if (viewMode === 'admin' && adminToken) {
+    return (
+      <>
+        {notice && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed bottom-5 right-5 z-50 px-4 py-3 text-xs font-medium text-white bg-[#141418] border border-[#2E2E36] rounded-xl shadow-lg"
+          >
+            {notice}
+          </div>
+        )}
+        <AdminConsole
+          adminToken={adminToken}
+          initialEditingGame={adminEditingGame}
+          onExitToStorefront={() => {
+            setViewMode('storefront');
+            setAdminEditingGame(null);
+            if (window.location.hash === '#admin') {
+              window.history.replaceState(
+                null,
+                '',
+                window.location.pathname + window.location.search
+              );
+            }
+          }}
+          onLogout={handleAdminLogout}
+          onPreviewPlay={handlePlayGame}
+          onCatalogMutated={loadCatalog}
+          onNotify={showNotice}
+        />
+        <GamePlayerModal
+          game={activeGame}
+          onClose={() => {
+            setActiveGame(null);
+            if (window.location.search.includes('game=')) {
+              window.history.replaceState(null, '', window.location.pathname + window.location.hash);
+            }
+          }}
+        />
+      </>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#050505] text-[#F4F4F5] flex flex-col">
       {/* Strict 3-Zone Top Bar Contract */}
       <header className="sticky top-0 z-30 bg-[#050505]/95 backdrop-blur-sm border-b border-[#1A1A20]">
         <div className="max-w-[1240px] mx-auto px-6 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Single-line Brand Wordmark */}
           <a
             href="#showcase"
             className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0"
@@ -205,7 +241,6 @@ export default function App() {
             DEI Gamezone
           </a>
 
-          {/* Zone 2: 4 Clean Single-Line Nav Links */}
           <nav
             aria-label="Primary"
             className="hidden md:flex items-center gap-7 text-sm font-medium text-[#A1A1AA]"
@@ -237,7 +272,6 @@ export default function App() {
             </a>
           </nav>
 
-          {/* Zone 3: Single Primary Action (Player-First) */}
           <div className="flex items-center shrink-0">
             {featuredGame ? (
               <button
@@ -261,7 +295,6 @@ export default function App() {
       </header>
 
       <main className="flex-1">
-        {/* Non-blocking Toast */}
         {notice && (
           <div
             role="status"
@@ -275,17 +308,16 @@ export default function App() {
         {/* Split-Screen Editorial Hero */}
         <section id="showcase" className="max-w-[1240px] mx-auto px-6 pt-12 pb-12 lg:pt-16 lg:pb-16">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
-            {/* Left Typographic Column */}
             <div className="lg:col-span-6 flex flex-col justify-between py-2">
               <div className="space-y-6">
                 <p className="text-xs font-mono text-[#A1A1AA] tracking-wide">
                   Official Game Arcade
                 </p>
                 <h1 className="font-display text-4xl sm:text-5xl lg:text-[3.5rem] font-semibold leading-[1.06] tracking-tight text-white [text-wrap:balance]">
-                  Play every title on DEI Gamezone.
+                  {settings.heroTitle || DEFAULT_STOREFRONT_SETTINGS.heroTitle}
                 </h1>
                 <p className="text-base text-[#A1A1AA] leading-relaxed max-w-[46ch]">
-                  Browse our curated game posters, check game details, and launch straight into play with zero sign-up required.
+                  {settings.heroSubtitle || DEFAULT_STOREFRONT_SETTINGS.heroSubtitle}
                 </p>
               </div>
 
@@ -368,13 +400,10 @@ export default function App() {
                       </div>
                       <button
                         type="button"
-                        onClick={() => {
-                          setEditingGame(null);
-                          setAdminOpen(true);
-                        }}
+                        onClick={() => openAdminAccess(null)}
                         className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-[#E11D48] hover:bg-[#F43F5E] rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
                       >
-                        Open Admin
+                        Admin Console
                       </button>
                     </div>
                   </>
@@ -383,7 +412,7 @@ export default function App() {
             </div>
           </div>
 
-          {/* Full-Width Metrics Strip Below Hero Split */}
+          {/* Full-Width Metrics Strip */}
           <div className="mt-10 pt-8 border-t border-[#1C1C22] grid grid-cols-1 sm:grid-cols-3 gap-6">
             <div>
               <p className="font-mono text-2xl sm:text-3xl font-medium text-white tabular-nums">
@@ -395,7 +424,7 @@ export default function App() {
               <p className="font-mono text-2xl sm:text-3xl font-medium text-white tabular-nums">
                 {metrics.activeGenres}
               </p>
-              <p className="text-xs text-[#A1A1AA] mt-1">Genres</p>
+              <p className="text-xs text-[#A1A1AA] mt-1">Categories</p>
             </div>
             <div>
               <p className="font-mono text-2xl sm:text-3xl font-medium text-white tabular-nums">
@@ -406,7 +435,7 @@ export default function App() {
           </div>
         </section>
 
-        {/* Public Game Library Section */}
+        {/* Public Game Storefront Section */}
         <section id="library" className="border-t border-[#1A1A20] py-14 lg:py-20">
           <div className="max-w-[1240px] mx-auto px-6">
             <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-8">
@@ -415,36 +444,27 @@ export default function App() {
                   Game Library
                 </h2>
                 <p className="text-sm text-[#A1A1AA] mt-1.5">
-                  Select any poster to play right away—no account needed.
+                  Select any poster to launch in full screen—press Esc anytime to return.
                 </p>
               </div>
 
               <div className="flex items-center gap-2.5 self-start md:self-auto">
-                {adminToken ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingGame(null);
-                      setAdminOpen(true);
-                    }}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium text-white bg-[#E11D48] hover:bg-[#F43F5E] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                    Upload New Game
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingGame(null);
-                      setAdminOpen(true);
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#A1A1AA] hover:text-white bg-[#0F0F12] hover:bg-[#18181D] border border-[#222228] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
+                <button
+                  type="button"
+                  onClick={() => openAdminAccess(null)}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    adminToken
+                      ? 'text-white bg-[#E11D48] hover:bg-[#F43F5E]'
+                      : 'text-[#A1A1AA] hover:text-white bg-[#0F0F12] hover:bg-[#18181D] border border-[#222228]'
+                  }`}
+                >
+                  {adminToken ? (
+                    <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
                     <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-                    Admin Login
-                  </button>
-                )}
+                  )}
+                  {adminToken ? 'Admin Console' : 'Admin Login'}
+                </button>
               </div>
             </div>
 
@@ -480,7 +500,7 @@ export default function App() {
                     type="search"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search games or details..."
+                    placeholder="Search games or tags..."
                     aria-label="Search games"
                     className="w-full pl-10 pr-3.5 py-2 text-sm text-white placeholder-[#71717A] bg-[#0F0F12] border border-[#222228] focus:border-[#E11D48] focus:outline-none rounded-lg transition-colors"
                   />
@@ -492,6 +512,9 @@ export default function App() {
                   aria-label="Sort games"
                   className="px-3.5 py-2 text-sm text-[#E4E4E7] bg-[#0F0F12] border border-[#222228] focus:border-[#E11D48] focus:outline-none rounded-lg transition-colors cursor-pointer shrink-0"
                 >
+                  <option value="featured" className="bg-[#0F0F12]">
+                    Featured Order
+                  </option>
                   <option value="newest" className="bg-[#0F0F12]">
                     Newest
                   </option>
@@ -505,7 +528,7 @@ export default function App() {
               </div>
             </div>
 
-            {/* Library Grid / States */}
+            {/* Storefront Grid */}
             <div className="pt-10">
               {loadingGames ? (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-7">
@@ -536,30 +559,27 @@ export default function App() {
                       game={game}
                       isAdmin={Boolean(adminToken)}
                       onPlay={handlePlayGame}
-                      onEdit={openAdminForEdit}
-                      onDelete={handleDeleteGame}
+                      onEdit={(g) => openAdminAccess(g)}
+                      onDelete={handleDeleteFromStorefront}
                     />
                   ))}
                 </div>
               ) : games.length === 0 ? (
                 <div className="py-16 px-6 text-center bg-[#0A0A0D] border border-[#1E1E24] rounded-2xl max-w-2xl mx-auto space-y-5">
                   <h3 className="font-display text-2xl font-semibold text-white">
-                    No games published yet
+                    No published games yet
                   </h3>
                   <p className="text-sm text-[#A1A1AA] max-w-md mx-auto leading-relaxed">
-                    Games uploaded by the DEI Gamezone administrator will appear here immediately for all players to enjoy.
+                    Open the DEI Gamezone Admin Console to add games, upload posters, and publish them live to every visitor.
                   </p>
                   <div className="pt-2">
                     <button
                       type="button"
-                      onClick={() => {
-                        setEditingGame(null);
-                        setAdminOpen(true);
-                      }}
+                      onClick={() => openAdminAccess(null)}
                       className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-[#E11D48] hover:bg-[#F43F5E] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                     >
                       <Lock className="w-4 h-4" aria-hidden="true" />
-                      Open Admin Dashboard
+                      Open Admin Console
                     </button>
                   </div>
                 </div>
@@ -569,7 +589,7 @@ export default function App() {
                     No games match your filter
                   </h3>
                   <p className="text-sm text-[#A1A1AA]">
-                    Try clearing your search or switching back to All Genres.
+                    Try clearing your search or switching back to All Categories.
                   </p>
                   <button
                     type="button"
@@ -593,7 +613,7 @@ export default function App() {
             <div className="max-w-xl mb-12">
               <p className="text-xs font-mono text-[#A1A1AA] mb-2">About DEI Gamezone</p>
               <h2 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-white [text-wrap:balance]">
-                Instant play for visitors, centralized control for admins.
+                Instant play for visitors, full catalog control for admin.
               </h2>
             </div>
 
@@ -603,25 +623,25 @@ export default function App() {
                   01. Zero Login for Players
                 </h3>
                 <p className="text-sm text-[#A1A1AA] leading-relaxed">
-                  Visitors can browse every game poster, read details, and launch games immediately with a single click.
+                  Visitors browse published game posters, read details, and play immediately in full screen with a single click.
                 </p>
               </div>
 
               <div className="space-y-3">
                 <h3 className="font-display text-lg font-semibold text-white">
-                  02. Admin-Only Publishing
+                  02. Single-Admin Catalog CMS
                 </h3>
                 <p className="text-sm text-[#A1A1AA] leading-relaxed">
-                  Only verified administrators with the dashboard password can upload game names, photos, gameplay links, and details.
+                  Manage games like an e-commerce store—publish or draft titles, set display priority, run bulk updates, and export CSV backups.
                 </p>
               </div>
 
               <div className="space-y-3">
                 <h3 className="font-display text-lg font-semibold text-white">
-                  03. Fullscreen &amp; Direct Play
+                  03. Fullscreen &amp; Shareable Links
                 </h3>
                 <p className="text-sm text-[#A1A1AA] leading-relaxed">
-                  Launch builds directly inside the embedded arcade viewport or open external links in a dedicated tab.
+                  Every title launches full screen by default, closes on Esc, and has a direct shareable link for friends and players.
                 </p>
               </div>
             </div>
@@ -632,42 +652,29 @@ export default function App() {
       {/* Quiet Editorial Footer */}
       <footer className="border-t border-[#1A1A20] py-8">
         <div className="max-w-[1240px] mx-auto px-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#71717A]">
-          <span className="font-display text-sm font-semibold text-[#D4D4D8]">DEI Gamezone</span>
+          <span className="font-display text-sm font-semibold text-[#D4D4D8]">
+            {settings.footerNote || DEFAULT_STOREFRONT_SETTINGS.footerNote}
+          </span>
           <div className="flex items-center gap-6">
             <button
               type="button"
-              onClick={() => {
-                setEditingGame(null);
-                setAdminOpen(true);
-              }}
+              onClick={() => openAdminAccess(null)}
               className="hover:text-white transition-colors cursor-pointer"
             >
-              Admin Panel
+              Admin Console
             </button>
             <a href="#showcase" className="hover:text-white transition-colors">
               Back to Top
             </a>
-            <span>© {new Date().getFullYear()} DEI Gamezone</span>
+            <span>© {new Date().getFullYear()} {settings.footerNote || 'DEI Gamezone'}</span>
           </div>
         </div>
       </footer>
 
-      {/* Modals */}
-      <AdminDashboardModal
-        open={adminOpen}
-        adminToken={adminToken}
-        games={games}
-        editingGame={editingGame}
-        onClose={() => {
-          setAdminOpen(false);
-          setEditingGame(null);
-        }}
+      <AdminLoginModal
+        open={loginModalOpen}
+        onClose={() => setLoginModalOpen(false)}
         onAuthenticated={handleAdminAuthenticated}
-        onLogout={handleAdminLogout}
-        onSelectEdit={setEditingGame}
-        onSubmitGame={handleSubmitGame}
-        onDeleteGame={handleDeleteGame}
-        onSeedStarter={handleSeedStarter}
       />
 
       <GamePlayerModal

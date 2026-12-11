@@ -1,8 +1,12 @@
 import {
+  DEFAULT_STOREFRONT_SETTINGS,
   GAME_CONSTRAINTS,
   GAME_GENRES,
+  GAME_STATUSES,
   type GameFormInput,
   type GameRecord,
+  type GameStatus,
+  type StorefrontSettings,
 } from '../types/game';
 
 export interface AdminStatus {
@@ -17,6 +21,20 @@ export interface AdminSession {
   token: string;
   expiresAt: number;
 }
+
+export interface PublicCatalogResponse {
+  games: GameRecord[];
+  settings: StorefrontSettings;
+}
+
+export interface AdminCatalogResponse {
+  games: GameRecord[];
+  settings: StorefrontSettings;
+  storage: 'cloud' | 'local';
+  storageWarning: string | null;
+}
+
+export type BulkActionType = 'publish' | 'draft' | 'archive' | 'delete';
 
 export function normalizeUrlInput(raw: string): string {
   const trimmed = raw.trim();
@@ -74,11 +92,19 @@ export function validateGameInput(input: GameFormInput, isEditing: boolean): str
   }
 
   if (!GAME_GENRES.includes(input.genre)) {
-    return 'Select a valid game genre.';
+    return 'Select a valid category.';
+  }
+
+  if (!GAME_STATUSES.includes(input.status)) {
+    return 'Select a valid publication status.';
   }
 
   if (input.description.trim().length > GAME_CONSTRAINTS.description.maxLength) {
     return `Game details must be ${GAME_CONSTRAINTS.description.maxLength} characters or fewer.`;
+  }
+
+  if (input.tags.trim().length > GAME_CONSTRAINTS.tags.maxLength) {
+    return `Tags must be ${GAME_CONSTRAINTS.tags.maxLength} characters or fewer.`;
   }
 
   return null;
@@ -102,10 +128,13 @@ function authHeaders(token: string | null): Record<string, string> {
   return headers;
 }
 
-export async function fetchGames(): Promise<GameRecord[]> {
+export async function fetchPublicCatalog(): Promise<PublicCatalogResponse> {
   const res = await fetch('/api/games', { cache: 'no-store' });
-  const data = await parseJson<{ games: GameRecord[] }>(res);
-  return data.games;
+  const data = await parseJson<Partial<PublicCatalogResponse>>(res);
+  return {
+    games: data.games ?? [],
+    settings: data.settings ?? DEFAULT_STOREFRONT_SETTINGS,
+  };
 }
 
 export async function recordGamePlay(gameId: string): Promise<GameRecord | null> {
@@ -150,6 +179,20 @@ export async function logoutAdmin(token: string | null): Promise<void> {
   }).catch(() => {});
 }
 
+export async function fetchAdminCatalog(token: string): Promise<AdminCatalogResponse> {
+  const res = await fetch('/api/admin/games', {
+    headers: { Authorization: `Bearer ${token}` },
+    cache: 'no-store',
+  });
+  const data = await parseJson<AdminCatalogResponse>(res);
+  return {
+    games: data.games ?? [],
+    settings: data.settings ?? DEFAULT_STOREFRONT_SETTINGS,
+    storage: data.storage ?? 'local',
+    storageWarning: data.storageWarning ?? null,
+  };
+}
+
 export async function adminCreateGame(
   token: string,
   input: GameFormInput
@@ -177,12 +220,52 @@ export async function adminUpdateGame(
   return data.game;
 }
 
+export async function adminQuickPatchGame(
+  token: string,
+  id: string,
+  patch: { status?: GameStatus; featured?: boolean }
+): Promise<GameRecord> {
+  const res = await fetch(`/api/admin/games/${encodeURIComponent(id)}/status`, {
+    method: 'PATCH',
+    headers: authHeaders(token),
+    body: JSON.stringify(patch),
+  });
+  const data = await parseJson<{ game: GameRecord }>(res);
+  return data.game;
+}
+
+export async function adminBulkAction(
+  token: string,
+  ids: string[],
+  action: BulkActionType
+): Promise<{ affected: number; games: GameRecord[] }> {
+  const res = await fetch('/api/admin/games/bulk', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ ids, action }),
+  });
+  return parseJson<{ affected: number; games: GameRecord[] }>(res);
+}
+
 export async function adminDeleteGame(token: string, id: string): Promise<void> {
   const res = await fetch(`/api/admin/games/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     headers: authHeaders(token),
   });
   await parseJson<{ ok: boolean }>(res);
+}
+
+export async function adminUpdateSettings(
+  token: string,
+  settings: StorefrontSettings
+): Promise<StorefrontSettings> {
+  const res = await fetch('/api/admin/settings', {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(settings),
+  });
+  const data = await parseJson<{ settings: StorefrontSettings }>(res);
+  return data.settings;
 }
 
 export async function adminSeedStarterGames(token: string): Promise<GameRecord[]> {

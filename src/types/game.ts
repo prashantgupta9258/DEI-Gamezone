@@ -10,6 +10,9 @@ export const GAME_GENRES = [
 
 export type GameGenre = (typeof GAME_GENRES)[number];
 
+export const GAME_STATUSES = ['published', 'draft', 'archived'] as const;
+export type GameStatus = (typeof GAME_STATUSES)[number];
+
 export type PosterMimeType = 'image/jpeg' | 'image/png' | 'image/webp';
 
 export const GAME_CONSTRAINTS = {
@@ -26,12 +29,26 @@ export const GAME_CONSTRAINTS = {
       /^(|https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+|\/src\/assets\/images\/[A-Za-z0-9_\-./]+|\/api\/posters\/[a-zA-Z0-9_\-]+(\?v=\d+)?)$/,
   },
   description: { minLength: 0, maxLength: 280 },
+  tags: { minLength: 0, maxLength: 120 },
   posterData: {
     minLength: 22,
     maxLength: 260000,
     pattern: /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/,
   },
 } as const;
+
+export interface StorefrontSettings {
+  heroTitle: string;
+  heroSubtitle: string;
+  footerNote: string;
+}
+
+export const DEFAULT_STOREFRONT_SETTINGS: StorefrontSettings = {
+  heroTitle: 'Play every title on DEI Gamezone.',
+  heroSubtitle:
+    'Browse our curated game posters, check game details, and launch straight into play with zero sign-up required.',
+  footerNote: 'DEI Gamezone',
+};
 
 export interface GameRecord {
   id: string;
@@ -41,6 +58,9 @@ export interface GameRecord {
   hasUploadedPoster: boolean;
   genre: GameGenre;
   description: string;
+  tags: string;
+  status: GameStatus;
+  sortOrder: number;
   featured: boolean;
   playCount: number;
   createdAt: number;
@@ -56,6 +76,9 @@ export interface GameFormInput {
   uploadedPosterMimeType?: PosterMimeType | null;
   genre: GameGenre;
   description: string;
+  tags: string;
+  status: GameStatus;
+  sortOrder: number;
   featured: boolean;
 }
 

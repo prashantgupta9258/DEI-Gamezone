@@ -19,6 +19,7 @@ const VALID_GENRES = new Set([
   'RPG',
   'Other',
 ]);
+const VALID_STATUSES = new Set(['published', 'draft', 'archived']);
 const VALID_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_\-]{1,128}$/;
 const PLAY_URL_REGEX = /^(https?:\/\/|builtin:\/\/)[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+$/;
@@ -26,7 +27,8 @@ const POSTER_URL_REGEX =
   /^(|https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+|\/src\/assets\/images\/[A-Za-z0-9_\-./]+|\/api\/posters\/[a-zA-Z0-9_\-]+(\?v=\d+)?)$/;
 const DATA_URL_REGEX = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/;
 
-// --- Data Models ---
+type GameStatus = 'published' | 'draft' | 'archived';
+
 interface StoredGame {
   id: string;
   title: string;
@@ -35,6 +37,9 @@ interface StoredGame {
   hasUploadedPoster: boolean;
   genre: string;
   description: string;
+  tags: string;
+  status: GameStatus;
+  sortOrder: number;
   featured: boolean;
   playCount: number;
   createdAt: number;
@@ -52,11 +57,26 @@ interface AdminAuthRecord {
   createdAt: number;
 }
 
+interface StorefrontSettings {
+  heroTitle: string;
+  heroSubtitle: string;
+  footerNote: string;
+}
+
+const DEFAULT_SETTINGS: StorefrontSettings = {
+  heroTitle: 'Play every title on DEI Gamezone.',
+  heroSubtitle:
+    'Browse our curated game posters, check game details, and launch straight into play with zero sign-up required.',
+  footerNote: 'DEI Gamezone',
+};
+
 interface GameStore {
   readonly backendName: 'redis' | 'sqlite' | 'file';
   getAdminAuth(): Promise<AdminAuthRecord | null>;
   claimAdminAuth(record: AdminAuthRecord): Promise<boolean>;
   getOrCreateSessionSecret(): Promise<string>;
+  getSettings(): Promise<StorefrontSettings>;
+  saveSettings(settings: StorefrontSettings): Promise<void>;
   listGames(): Promise<StoredGame[]>;
   getGame(id: string): Promise<StoredGame | null>;
   getPoster(id: string): Promise<StoredPoster | null>;
@@ -71,17 +91,40 @@ interface GameStore {
   clearFeatured(): Promise<void>;
 }
 
-function cleanEnvSecret(raw: string | undefined, stripAnyKeyPrefix: boolean, specificPrefixes: string[] = []): string {
+function normalizeStoredGame(raw: Partial<StoredGame> & { id: string }): StoredGame {
+  const status: GameStatus =
+    raw.status === 'draft' || raw.status === 'archived' ? raw.status : 'published';
+  return {
+    id: raw.id,
+    title: typeof raw.title === 'string' ? raw.title : 'Untitled Game',
+    playUrl: typeof raw.playUrl === 'string' ? raw.playUrl : '',
+    posterUrl: typeof raw.posterUrl === 'string' ? raw.posterUrl : '',
+    hasUploadedPoster: Boolean(raw.hasUploadedPoster),
+    genre: typeof raw.genre === 'string' && VALID_GENRES.has(raw.genre) ? raw.genre : 'Other',
+    description: typeof raw.description === 'string' ? raw.description : '',
+    tags: typeof raw.tags === 'string' ? raw.tags : '',
+    status,
+    sortOrder: typeof raw.sortOrder === 'number' && Number.isFinite(raw.sortOrder) ? raw.sortOrder : 0,
+    featured: Boolean(raw.featured),
+    playCount: typeof raw.playCount === 'number' ? raw.playCount : 0,
+    createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : Date.now(),
+    updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now(),
+  };
+}
+
+function cleanEnvSecret(
+  raw: string | undefined,
+  stripAnyKeyPrefix: boolean,
+  specificPrefixes: string[] = []
+): string {
   if (typeof raw !== 'string') return '';
   let value = raw.trim();
 
-  // Strip optional leading "export "
   if (/^export\s+/i.test(value)) {
     value = value.replace(/^export\s+/i, '').trim();
   }
 
   if (stripAnyKeyPrefix) {
-    // Strip copied ".env" prefix like KV_REST_API_URL= or UPSTASH_REDIS_REST_TOKEN=
     value = value.replace(/^[A-Z][A-Z0-9_]*\s*=\s*/, '').trim();
   } else {
     for (const prefix of specificPrefixes) {
@@ -93,7 +136,6 @@ function cleanEnvSecret(raw: string | undefined, stripAnyKeyPrefix: boolean, spe
     }
   }
 
-  // Strip matching outer single or double quotes (including accidental escaped quotes)
   value = value.replace(/^\\?"(.*)\\?"$/, '$1').replace(/^'(.*)'$/, '$1').trim();
   return value;
 }
@@ -122,10 +164,11 @@ function getRedisCredentials(): { url: string; token: string } | null {
   }
 }
 
-// --- Backend 1: Upstash Redis / Vercel KV REST (Permanent Serverless Persistence) ---
+// --- Backend 1: Upstash Redis / Vercel KV REST ---
 function createRedisStore(url: string, token: string): GameStore {
   const KEY_ADMIN = 'dei:admin_auth';
   const KEY_SECRET = 'dei:session_secret';
+  const KEY_SETTINGS = 'dei:settings';
   const KEY_GAMES = 'dei:games';
   const posterKey = (id: string) => `dei:poster:${id}`;
 
@@ -153,8 +196,7 @@ function createRedisStore(url: string, token: string): GameStore {
 
     async getAdminAuth() {
       const raw = await redisCommand<string | null>(['GET', KEY_ADMIN]);
-      if (!raw) return null;
-      return JSON.parse(raw) as AdminAuthRecord;
+      return raw ? (JSON.parse(raw) as AdminAuthRecord) : null;
     },
 
     async claimAdminAuth(record) {
@@ -176,6 +218,20 @@ function createRedisStore(url: string, token: string): GameStore {
       return confirmed || generated;
     },
 
+    async getSettings() {
+      const raw = await redisCommand<string | null>(['GET', KEY_SETTINGS]);
+      if (!raw) return { ...DEFAULT_SETTINGS };
+      try {
+        return { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<StorefrontSettings>) };
+      } catch {
+        return { ...DEFAULT_SETTINGS };
+      }
+    },
+
+    async saveSettings(settings) {
+      await redisCommand(['SET', KEY_SETTINGS, JSON.stringify(settings)]);
+    },
+
     async listGames() {
       const rawMap = await redisCommand<string[] | Record<string, string> | null>([
         'HGETALL',
@@ -186,7 +242,7 @@ function createRedisStore(url: string, token: string): GameStore {
       if (Array.isArray(rawMap)) {
         for (let i = 1; i < rawMap.length; i += 2) {
           try {
-            games.push(JSON.parse(rawMap[i]) as StoredGame);
+            games.push(normalizeStoredGame(JSON.parse(rawMap[i]) as StoredGame));
           } catch {
             // Skip malformed entry
           }
@@ -194,18 +250,20 @@ function createRedisStore(url: string, token: string): GameStore {
       } else {
         for (const val of Object.values(rawMap)) {
           try {
-            games.push(JSON.parse(val) as StoredGame);
+            games.push(normalizeStoredGame(JSON.parse(val) as StoredGame));
           } catch {
             // Skip malformed entry
           }
         }
       }
-      return games.sort((a, b) => b.createdAt - a.createdAt).slice(0, 200);
+      return games
+        .sort((a, b) => b.sortOrder - a.sortOrder || b.createdAt - a.createdAt)
+        .slice(0, 300);
     },
 
     async getGame(id) {
       const raw = await redisCommand<string | null>(['HGET', KEY_GAMES, id]);
-      return raw ? (JSON.parse(raw) as StoredGame) : null;
+      return raw ? normalizeStoredGame(JSON.parse(raw) as StoredGame) : null;
     },
 
     async getPoster(id) {
@@ -268,7 +326,9 @@ function createRedisStore(url: string, token: string): GameStore {
 
 // --- Backend 2: Local / Writable Directory SQLite (Node 22+) ---
 function getWritableDataDir(): string {
-  const dir = IS_VERCEL ? path.join('/tmp', 'dei-gamezone-data') : path.resolve(process.cwd(), 'data');
+  const dir = IS_VERCEL
+    ? path.join('/tmp', 'dei-gamezone-data')
+    : path.resolve(process.cwd(), 'data');
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
@@ -304,12 +364,28 @@ async function tryCreateSqliteStore(): Promise<GameStore | null> {
         poster_blob BLOB,
         genre TEXT NOT NULL,
         description TEXT NOT NULL DEFAULT '',
+        tags TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'published',
+        sort_order INTEGER NOT NULL DEFAULT 0,
         featured INTEGER NOT NULL DEFAULT 0,
         play_count INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
     `);
+
+    // Backwards-compatible migrations for pre-existing local SQLite files
+    for (const ddl of [
+      "ALTER TABLE games ADD COLUMN tags TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE games ADD COLUMN status TEXT NOT NULL DEFAULT 'published'",
+      'ALTER TABLE games ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0',
+    ]) {
+      try {
+        db.exec(ddl);
+      } catch {
+        // Column already exists
+      }
+    }
 
     interface SqlGameRow {
       id: string;
@@ -319,6 +395,9 @@ async function tryCreateSqliteStore(): Promise<GameStore | null> {
       has_uploaded_poster: number;
       genre: string;
       description: string;
+      tags: string;
+      status: string;
+      sort_order: number;
       featured: number;
       play_count: number;
       created_at: number;
@@ -333,14 +412,17 @@ async function tryCreateSqliteStore(): Promise<GameStore | null> {
     );
     const stmtGetMeta = db.prepare('SELECT value FROM app_meta WHERE key = ?');
     const stmtInsertMeta = db.prepare('INSERT OR IGNORE INTO app_meta (key, value) VALUES (?, ?)');
+    const stmtUpsertMeta = db.prepare(
+      'INSERT INTO app_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+    );
     const stmtListGames = db.prepare(`
-      SELECT id, title, play_url, poster_url, has_uploaded_poster, genre, description, featured, play_count, created_at, updated_at
+      SELECT id, title, play_url, poster_url, has_uploaded_poster, genre, description, tags, status, sort_order, featured, play_count, created_at, updated_at
       FROM games
-      ORDER BY created_at DESC
-      LIMIT 200
+      ORDER BY sort_order DESC, created_at DESC
+      LIMIT 300
     `);
     const stmtGetGame = db.prepare(`
-      SELECT id, title, play_url, poster_url, has_uploaded_poster, genre, description, featured, play_count, created_at, updated_at
+      SELECT id, title, play_url, poster_url, has_uploaded_poster, genre, description, tags, status, sort_order, featured, play_count, created_at, updated_at
       FROM games
       WHERE id = ?
     `);
@@ -348,18 +430,18 @@ async function tryCreateSqliteStore(): Promise<GameStore | null> {
     const stmtInsertGame = db.prepare(`
       INSERT INTO games (
         id, title, play_url, poster_url, has_uploaded_poster, poster_mime, poster_blob,
-        genre, description, featured, play_count, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+        genre, description, tags, status, sort_order, featured, play_count, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
     `);
     const stmtUpdateKeepPoster = db.prepare(`
       UPDATE games
-      SET title = ?, play_url = ?, genre = ?, description = ?, featured = ?, updated_at = ?
+      SET title = ?, play_url = ?, genre = ?, description = ?, tags = ?, status = ?, sort_order = ?, featured = ?, updated_at = ?
       WHERE id = ?
     `);
     const stmtUpdateWithPoster = db.prepare(`
       UPDATE games
       SET title = ?, play_url = ?, poster_url = ?, has_uploaded_poster = ?, poster_mime = ?, poster_blob = ?,
-          genre = ?, description = ?, featured = ?, updated_at = ?
+          genre = ?, description = ?, tags = ?, status = ?, sort_order = ?, featured = ?, updated_at = ?
       WHERE id = ?
     `);
     const stmtDeleteGame = db.prepare('DELETE FROM games WHERE id = ?');
@@ -368,19 +450,23 @@ async function tryCreateSqliteStore(): Promise<GameStore | null> {
     );
     const stmtClearFeatured = db.prepare('UPDATE games SET featured = 0 WHERE featured = 1');
 
-    const mapRow = (row: SqlGameRow): StoredGame => ({
-      id: row.id,
-      title: row.title,
-      playUrl: row.play_url,
-      posterUrl: row.poster_url,
-      hasUploadedPoster: Boolean(row.has_uploaded_poster),
-      genre: row.genre,
-      description: row.description,
-      featured: Boolean(row.featured),
-      playCount: row.play_count,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-    });
+    const mapRow = (row: SqlGameRow): StoredGame =>
+      normalizeStoredGame({
+        id: row.id,
+        title: row.title,
+        playUrl: row.play_url,
+        posterUrl: row.poster_url,
+        hasUploadedPoster: Boolean(row.has_uploaded_poster),
+        genre: row.genre,
+        description: row.description,
+        tags: row.tags,
+        status: row.status as GameStatus,
+        sortOrder: row.sort_order,
+        featured: Boolean(row.featured),
+        playCount: row.play_count,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      });
 
     return {
       backendName: 'sqlite',
@@ -407,6 +493,22 @@ async function tryCreateSqliteStore(): Promise<GameStore | null> {
           | { value: string }
           | undefined;
         return confirmed?.value || generated;
+      },
+
+      async getSettings() {
+        const row = stmtGetMeta.get('storefront_settings') as unknown as
+          | { value: string }
+          | undefined;
+        if (!row?.value) return { ...DEFAULT_SETTINGS };
+        try {
+          return { ...DEFAULT_SETTINGS, ...(JSON.parse(row.value) as Partial<StorefrontSettings>) };
+        } catch {
+          return { ...DEFAULT_SETTINGS };
+        }
+      },
+
+      async saveSettings(settings) {
+        stmtUpsertMeta.run('storefront_settings', JSON.stringify(settings));
       },
 
       async listGames() {
@@ -441,6 +543,9 @@ async function tryCreateSqliteStore(): Promise<GameStore | null> {
           poster ? Buffer.from(poster.base64, 'base64') : null,
           game.genre,
           game.description,
+          game.tags,
+          game.status,
+          game.sortOrder,
           game.featured ? 1 : 0,
           game.createdAt,
           game.updatedAt
@@ -454,6 +559,9 @@ async function tryCreateSqliteStore(): Promise<GameStore | null> {
             game.playUrl,
             game.genre,
             game.description,
+            game.tags,
+            game.status,
+            game.sortOrder,
             game.featured ? 1 : 0,
             game.updatedAt,
             game.id
@@ -469,6 +577,9 @@ async function tryCreateSqliteStore(): Promise<GameStore | null> {
           poster ? Buffer.from(poster.base64, 'base64') : null,
           game.genre,
           game.description,
+          game.tags,
+          game.status,
+          game.sortOrder,
           game.featured ? 1 : 0,
           game.updatedAt,
           game.id
@@ -497,7 +608,7 @@ async function tryCreateSqliteStore(): Promise<GameStore | null> {
   }
 }
 
-// --- Backend 3: Safe JSON File Store Fallback (if node:sqlite is unavailable) ---
+// --- Backend 3: Safe JSON File Store Fallback ---
 function createJsonFileStore(): GameStore {
   const dataDir = getWritableDataDir();
   const filePath = path.join(dataDir, 'dei-gamezone.json');
@@ -505,6 +616,7 @@ function createJsonFileStore(): GameStore {
   interface FileState {
     adminAuth: AdminAuthRecord | null;
     sessionSecret: string | null;
+    settings: StorefrontSettings;
     games: Record<string, StoredGame>;
     posters: Record<string, StoredPoster>;
   }
@@ -516,14 +628,21 @@ function createJsonFileStore(): GameStore {
         return {
           adminAuth: parsed.adminAuth ?? null,
           sessionSecret: parsed.sessionSecret ?? null,
+          settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
           games: parsed.games ?? {},
           posters: parsed.posters ?? {},
         };
       }
     } catch {
-      // Fresh state on unreadable file
+      // Fresh state
     }
-    return { adminAuth: null, sessionSecret: null, games: {}, posters: {} };
+    return {
+      adminAuth: null,
+      sessionSecret: null,
+      settings: { ...DEFAULT_SETTINGS },
+      games: {},
+      posters: {},
+    };
   }
 
   function writeState(state: FileState) {
@@ -555,15 +674,27 @@ function createJsonFileStore(): GameStore {
       return state.sessionSecret;
     },
 
+    async getSettings() {
+      return readState().settings;
+    },
+
+    async saveSettings(settings) {
+      const state = readState();
+      state.settings = settings;
+      writeState(state);
+    },
+
     async listGames() {
       const state = readState();
       return Object.values(state.games)
-        .sort((a, b) => b.createdAt - a.createdAt)
-        .slice(0, 200);
+        .map((g) => normalizeStoredGame(g))
+        .sort((a, b) => b.sortOrder - a.sortOrder || b.createdAt - a.createdAt)
+        .slice(0, 300);
     },
 
     async getGame(id) {
-      return readState().games[id] ?? null;
+      const found = readState().games[id];
+      return found ? normalizeStoredGame(found) : null;
     },
 
     async getPoster(id) {
@@ -605,11 +736,11 @@ function createJsonFileStore(): GameStore {
       const state = readState();
       const existing = state.games[id];
       if (!existing) return null;
-      const updated: StoredGame = {
+      const updated = normalizeStoredGame({
         ...existing,
         playCount: existing.playCount + 1,
         updatedAt: now,
-      };
+      });
       state.games[id] = updated;
       writeState(state);
       return updated;
@@ -632,7 +763,10 @@ function createJsonFileStore(): GameStore {
 let storePromise: Promise<GameStore> | null = null;
 let storageWarning: string | null = null;
 
-async function testRedisConnection(url: string, token: string): Promise<{ ok: boolean; status?: number }> {
+async function testRedisConnection(
+  url: string,
+  token: string
+): Promise<{ ok: boolean; status?: number }> {
   try {
     const res = await fetch(url, {
       method: 'POST',
@@ -691,7 +825,6 @@ async function getSessionSigningKey(): Promise<string> {
   }
   const envPass = getEnvAdminPassword();
   if (envPass) {
-    // Deterministic across Vercel serverless lambdas without hardcoding any secret
     return crypto
       .createHmac('sha256', envPass)
       .update('dei-gamezone:session-signing-key:v1')
@@ -771,7 +904,10 @@ async function verifyAdminToken(
 
   const [payloadB64, providedSig] = parts;
   const signingKey = await getSessionSigningKey();
-  const expectedSig = crypto.createHmac('sha256', signingKey).update(payloadB64).digest('base64url');
+  const expectedSig = crypto
+    .createHmac('sha256', signingKey)
+    .update(payloadB64)
+    .digest('base64url');
 
   if (!timingSafeCompareStrings(providedSig, expectedSig)) {
     return { valid: false };
@@ -820,6 +956,9 @@ function serializeGame(game: StoredGame) {
     hasUploadedPoster: game.hasUploadedPoster,
     genre: game.genre,
     description: game.description,
+    tags: game.tags,
+    status: game.status,
+    sortOrder: game.sortOrder,
     featured: game.featured,
     playCount: game.playCount,
     createdAt: game.createdAt,
@@ -872,13 +1011,28 @@ function validateGameBody(
 
   const genre = typeof body.genre === 'string' ? body.genre.trim() : '';
   if (!VALID_GENRES.has(genre)) {
-    throw new Error('Choose a valid game genre.');
+    throw new Error('Choose a valid game category.');
   }
 
   const description = typeof body.description === 'string' ? body.description.trim() : '';
   if (description.length > 280) {
     throw new Error('Game details must be 280 characters or fewer.');
   }
+
+  const tags = typeof body.tags === 'string' ? body.tags.trim() : '';
+  if (tags.length > 120) {
+    throw new Error('Tags must be 120 characters or fewer.');
+  }
+
+  const rawStatus = typeof body.status === 'string' ? body.status.trim() : 'published';
+  if (!VALID_STATUSES.has(rawStatus)) {
+    throw new Error('Invalid publication status.');
+  }
+  const status = rawStatus as GameStatus;
+
+  const rawOrder = Number(body.sortOrder ?? 0);
+  const sortOrder =
+    Number.isFinite(rawOrder) && rawOrder >= 0 && rawOrder <= 9999 ? Math.round(rawOrder) : 0;
 
   const featured = Boolean(body.featured);
   const hasUploadedPosterFlag = Boolean(body.hasUploadedPoster);
@@ -891,6 +1045,9 @@ function validateGameBody(
       playUrl,
       genre,
       description,
+      tags,
+      status,
+      sortOrder,
       featured,
       posterMode: 'new-upload' as const,
       posterUrl: '',
@@ -904,6 +1061,9 @@ function validateGameBody(
       playUrl,
       genre,
       description,
+      tags,
+      status,
+      sortOrder,
       featured,
       posterMode: 'keep-upload' as const,
       posterUrl: '',
@@ -920,6 +1080,9 @@ function validateGameBody(
     playUrl,
     genre,
     description,
+    tags,
+    status,
+    sortOrder,
     featured,
     posterMode: 'url' as const,
     posterUrl,
@@ -935,7 +1098,9 @@ const STARTER_GAMES = [
     genre: 'Arcade',
     description:
       'Pilot a crimson interceptor through golden asteroid fields. Move with arrow keys or mouse and collect amber cores.',
+    tags: 'space, shooter, fast-paced',
     featured: true,
+    sortOrder: 50,
   },
   {
     title: 'Apex Hairpin 23',
@@ -944,7 +1109,9 @@ const STARTER_GAMES = [
     genre: 'Racing',
     description:
       'Hold the racing line through a rain-slicked alpine pass at dusk while dodging rival endurance cars.',
+    tags: 'racing, drift, speed',
     featured: false,
+    sortOrder: 40,
   },
   {
     title: 'Monolith Steps',
@@ -953,7 +1120,9 @@ const STARTER_GAMES = [
     genre: 'Puzzle',
     description:
       'Align every geometric brass tile to illuminate the entire temple grid in as few moves as possible.',
+    tags: 'logic, brain-teaser, calm',
     featured: false,
+    sortOrder: 30,
   },
   {
     title: 'Chronos Citadel',
@@ -962,7 +1131,9 @@ const STARTER_GAMES = [
     genre: 'RPG',
     description:
       'Dash across sunken stone courtyards, intercept golden embers, and outlast incoming sentinel waves.',
+    tags: 'fantasy, survival, action',
     featured: false,
+    sortOrder: 20,
   },
   {
     title: 'Iron Bastion',
@@ -971,11 +1142,13 @@ const STARTER_GAMES = [
     genre: 'Strategy',
     description:
       'Defend the mountain fortress from approaching siege columns and keep the beacon lit.',
+    tags: 'defense, tactical, castle',
     featured: false,
+    sortOrder: 10,
   },
 ];
 
-// --- Express App (Exported as Default for Vercel Serverless Functions) ---
+// --- Express App ---
 const app = express();
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
@@ -1009,7 +1182,6 @@ app.post('/api/admin/setup', async (req, res) => {
     res.status(429).json({ error: 'Too many attempts. Please try again later.' });
     return;
   }
-
   if (getEnvAdminPassword()) {
     res.status(409).json({ error: 'Admin password is already configured on the server.' });
     return;
@@ -1091,13 +1263,14 @@ app.post('/api/admin/logout', async (req, res) => {
   res.json({ ok: true });
 });
 
-// Public Game Read & Play Routes
+// Public Storefront Routes (Published Games Only)
 app.get('/api/games', async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   try {
     const store = await getStore();
-    const games = await store.listGames();
-    res.json({ games: games.map(serializeGame) });
+    const [allGames, settings] = await Promise.all([store.listGames(), store.getSettings()]);
+    const published = allGames.filter((g) => g.status === 'published');
+    res.json({ games: published.map(serializeGame), settings });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Could not load games.' });
   }
@@ -1138,18 +1311,37 @@ app.post('/api/games/:id/play', async (req, res) => {
   }
   try {
     const store = await getStore();
-    const updated = await store.incrementPlay(id, Date.now());
-    if (!updated) {
+    const existing = await store.getGame(id);
+    if (!existing || existing.status !== 'published') {
       res.status(404).json({ error: 'Game not found.' });
       return;
     }
-    res.json({ game: serializeGame(updated) });
+    const updated = await store.incrementPlay(id, Date.now());
+    res.json({ game: updated ? serializeGame(updated) : null });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Could not record play.' });
   }
 });
 
-// Admin-Only Game Mutation Routes
+// Admin CMS Data Management Routes (All Games: Published, Draft, Archived)
+app.get('/api/admin/games', requireAdmin, async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const store = await getStore();
+    const [games, settings] = await Promise.all([store.listGames(), store.getSettings()]);
+    res.json({
+      games: games.map(serializeGame),
+      settings,
+      storage: store.backendName === 'redis' ? 'cloud' : 'local',
+      storageWarning,
+    });
+  } catch (err) {
+    res
+      .status(500)
+      .json({ error: err instanceof Error ? err.message : 'Could not load admin catalog.' });
+  }
+});
+
 app.post('/api/admin/games', requireAdmin, async (req, res) => {
   try {
     const store = await getStore();
@@ -1169,6 +1361,9 @@ app.post('/api/admin/games', requireAdmin, async (req, res) => {
       hasUploadedPoster: validated.posterMode === 'new-upload',
       genre: validated.genre,
       description: validated.description,
+      tags: validated.tags,
+      status: validated.status,
+      sortOrder: validated.sortOrder,
       featured: validated.featured,
       playCount: 0,
       createdAt: now,
@@ -1220,6 +1415,9 @@ app.put('/api/admin/games/:id', requireAdmin, async (req, res) => {
           : validated.posterMode === 'new-upload',
       genre: validated.genre,
       description: validated.description,
+      tags: validated.tags,
+      status: validated.status,
+      sortOrder: validated.sortOrder,
       featured: validated.featured,
       updatedAt: now,
     };
@@ -1235,6 +1433,95 @@ app.put('/api/admin/games/:id', requireAdmin, async (req, res) => {
     res.json({ game: serializeGame(updatedGame) });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid game data.' });
+  }
+});
+
+app.patch('/api/admin/games/:id/status', requireAdmin, async (req, res) => {
+  const id = String(req.params.id || '');
+  if (!SAFE_ID_REGEX.test(id)) {
+    res.status(400).json({ error: 'Invalid game ID.' });
+    return;
+  }
+
+  try {
+    const store = await getStore();
+    const existing = await store.getGame(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Game not found.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    let nextStatus = existing.status;
+    if (typeof body.status === 'string') {
+      if (!VALID_STATUSES.has(body.status)) {
+        res.status(400).json({ error: 'Invalid status value.' });
+        return;
+      }
+      nextStatus = body.status as GameStatus;
+    }
+
+    let nextFeatured = existing.featured;
+    if (typeof body.featured === 'boolean') {
+      nextFeatured = body.featured;
+      if (nextFeatured) {
+        await store.clearFeatured();
+      }
+    }
+
+    const updated: StoredGame = {
+      ...existing,
+      status: nextStatus,
+      featured: nextFeatured,
+      updatedAt: Date.now(),
+    };
+    await store.updateGame(updated, 'keep', null);
+    res.json({ game: serializeGame(updated) });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Could not update item.' });
+  }
+});
+
+app.post('/api/admin/games/bulk', requireAdmin, async (req, res) => {
+  const body = (req.body ?? {}) as { ids?: unknown; action?: unknown };
+  const action = typeof body.action === 'string' ? body.action : '';
+  if (!['publish', 'draft', 'archive', 'delete'].includes(action)) {
+    res.status(400).json({ error: 'Invalid bulk action.' });
+    return;
+  }
+  if (!Array.isArray(body.ids) || body.ids.length === 0 || body.ids.length > 100) {
+    res.status(400).json({ error: 'Select between 1 and 100 games.' });
+    return;
+  }
+  const safeIds = body.ids.filter((id): id is string => typeof id === 'string' && SAFE_ID_REGEX.test(id));
+  if (safeIds.length === 0) {
+    res.status(400).json({ error: 'No valid game IDs provided.' });
+    return;
+  }
+
+  try {
+    const store = await getStore();
+    const now = Date.now();
+    let affected = 0;
+
+    for (const id of safeIds) {
+      if (action === 'delete') {
+        const removed = await store.deleteGame(id);
+        if (removed) affected += 1;
+      } else {
+        const existing = await store.getGame(id);
+        if (!existing) continue;
+        const nextStatus: GameStatus =
+          action === 'publish' ? 'published' : action === 'draft' ? 'draft' : 'archived';
+        await store.updateGame({ ...existing, status: nextStatus, updatedAt: now }, 'keep', null);
+        affected += 1;
+      }
+    }
+
+    const games = await store.listGames();
+    res.json({ affected, games: games.map(serializeGame) });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Bulk action failed.' });
   }
 });
 
@@ -1257,6 +1544,35 @@ app.delete('/api/admin/games/:id', requireAdmin, async (req, res) => {
   }
 });
 
+app.put('/api/admin/settings', requireAdmin, async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const heroTitle = typeof body.heroTitle === 'string' ? body.heroTitle.trim() : '';
+  const heroSubtitle = typeof body.heroSubtitle === 'string' ? body.heroSubtitle.trim() : '';
+  const footerNote = typeof body.footerNote === 'string' ? body.footerNote.trim() : '';
+
+  if (heroTitle.length < 1 || heroTitle.length > 100) {
+    res.status(400).json({ error: 'Headline must be between 1 and 100 characters.' });
+    return;
+  }
+  if (heroSubtitle.length > 240) {
+    res.status(400).json({ error: 'Subtitle must be 240 characters or fewer.' });
+    return;
+  }
+  if (footerNote.length < 1 || footerNote.length > 120) {
+    res.status(400).json({ error: 'Footer brand text must be between 1 and 120 characters.' });
+    return;
+  }
+
+  try {
+    const store = await getStore();
+    const next: StorefrontSettings = { heroTitle, heroSubtitle, footerNote };
+    await store.saveSettings(next);
+    res.json({ settings: next });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Could not save settings.' });
+  }
+});
+
 app.post('/api/admin/seed', requireAdmin, async (_req, res) => {
   try {
     const store = await getStore();
@@ -1275,6 +1591,9 @@ app.post('/api/admin/seed', requireAdmin, async (_req, res) => {
           hasUploadedPoster: false,
           genre: item.genre,
           description: item.description,
+          tags: item.tags,
+          status: 'published',
+          sortOrder: item.sortOrder,
           featured: item.featured,
           playCount: 0,
           createdAt: now - i * 1000,
