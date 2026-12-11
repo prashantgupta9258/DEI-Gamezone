@@ -71,21 +71,55 @@ interface GameStore {
   clearFeatured(): Promise<void>;
 }
 
+function cleanEnvSecret(raw: string | undefined, stripAnyKeyPrefix: boolean, specificPrefixes: string[] = []): string {
+  if (typeof raw !== 'string') return '';
+  let value = raw.trim();
+
+  // Strip optional leading "export "
+  if (/^export\s+/i.test(value)) {
+    value = value.replace(/^export\s+/i, '').trim();
+  }
+
+  if (stripAnyKeyPrefix) {
+    // Strip copied ".env" prefix like KV_REST_API_URL= or UPSTASH_REDIS_REST_TOKEN=
+    value = value.replace(/^[A-Z][A-Z0-9_]*\s*=\s*/, '').trim();
+  } else {
+    for (const prefix of specificPrefixes) {
+      const eqPrefix = `${prefix}=`;
+      if (value.startsWith(eqPrefix)) {
+        value = value.slice(eqPrefix.length).trim();
+        break;
+      }
+    }
+  }
+
+  // Strip matching outer single or double quotes (including accidental escaped quotes)
+  value = value.replace(/^\\?"(.*)\\?"$/, '$1').replace(/^'(.*)'$/, '$1').trim();
+  return value;
+}
+
 function getRedisCredentials(): { url: string; token: string } | null {
-  const url = (
-    process.env.UPSTASH_REDIS_REST_URL ||
-    process.env.KV_REST_API_URL ||
-    ''
-  ).trim();
-  const token = (
+  const rawUrl = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL;
+  const rawToken =
     process.env.UPSTASH_REDIS_REST_TOKEN ||
     process.env.KV_REST_API_TOKEN ||
-    ''
-  ).trim();
-  if (url && token) {
-    return { url: url.replace(/\/+$/, ''), token };
+    process.env.KV_REST_API_READ_ONLY_TOKEN;
+
+  const url = cleanEnvSecret(rawUrl, true).replace(/\/+$/, '');
+  const token = cleanEnvSecret(rawToken, true).replace(/^Bearer\s+/i, '').trim();
+
+  if (!url || !token) return null;
+
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null;
+    }
+    return { url: parsed.origin + parsed.pathname.replace(/\/+$/, ''), token };
+  } catch {
+    console.error('Invalid Upstash/KV REST URL format in environment variables.');
+    return null;
   }
-  return null;
 }
 
 // --- Backend 1: Upstash Redis / Vercel KV REST (Permanent Serverless Persistence) ---
@@ -596,12 +630,39 @@ function createJsonFileStore(): GameStore {
 }
 
 let storePromise: Promise<GameStore> | null = null;
+let storageWarning: string | null = null;
+
+async function testRedisConnection(url: string, token: string): Promise<{ ok: boolean; status?: number }> {
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(['PING']),
+    });
+    return { ok: res.ok, status: res.status };
+  } catch {
+    return { ok: false };
+  }
+}
+
 function getStore(): Promise<GameStore> {
   if (!storePromise) {
     storePromise = (async () => {
+      storageWarning = null;
       const redis = getRedisCredentials();
       if (redis) {
-        return createRedisStore(redis.url, redis.token);
+        const ping = await testRedisConnection(redis.url, redis.token);
+        if (ping.ok) {
+          return createRedisStore(redis.url, redis.token);
+        }
+        storageWarning =
+          ping.status === 401
+            ? 'Cloud Redis token rejected (401). Paste only the raw UPSTASH_REDIS_REST_TOKEN value in Secrets/Environment Variables.'
+            : 'Could not reach Cloud Redis. Using local fallback storage.';
+        console.error(storageWarning);
       }
       const sqlite = await tryCreateSqliteStore();
       if (sqlite) return sqlite;
@@ -617,11 +678,10 @@ const revokedTokens = new Map<string, number>();
 const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
 
 function getEnvAdminPassword(): string | null {
-  const raw = process.env.ADMIN_DASHBOARD_PASSWORD;
-  if (typeof raw === 'string' && raw.trim().length > 0) {
-    return raw.trim();
-  }
-  return null;
+  const cleaned = cleanEnvSecret(process.env.ADMIN_DASHBOARD_PASSWORD, false, [
+    'ADMIN_DASHBOARD_PASSWORD',
+  ]);
+  return cleaned.length > 0 ? cleaned : null;
 }
 
 async function getSessionSigningKey(): Promise<string> {
@@ -923,6 +983,7 @@ app.use(express.json({ limit: '1mb' }));
 
 // Admin Auth Routes
 app.get('/api/admin/status', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   try {
     const store = await getStore();
     const envPass = getEnvAdminPassword();
@@ -934,6 +995,8 @@ app.get('/api/admin/status', async (req, res) => {
       configured: mode !== 'setup',
       mode,
       authenticated: tokenState.valid,
+      storage: store.backendName === 'redis' ? 'cloud' : 'local',
+      storageWarning: tokenState.valid ? storageWarning : null,
     });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Status check failed.' });
@@ -1030,6 +1093,7 @@ app.post('/api/admin/logout', async (req, res) => {
 
 // Public Game Read & Play Routes
 app.get('/api/games', async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   try {
     const store = await getStore();
     const games = await store.listGames();
