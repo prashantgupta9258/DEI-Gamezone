@@ -110,13 +110,13 @@ export function AdminDashboardModal({
     setConfirmPassword('');
     setShowPassword(false);
 
-    if (!adminToken) {
-      setLoadingStatus(true);
-      getAdminStatus(null)
-        .then((status) => setAdminStatus(status))
-        .catch(() => setAuthError('Could not reach admin server.'))
-        .finally(() => setLoadingStatus(false));
-    }
+    setLoadingStatus(!adminToken);
+    getAdminStatus(adminToken)
+      .then((status) => setAdminStatus(status))
+      .catch(() => {
+        if (!adminToken) setAuthError('Could not reach admin server.');
+      })
+      .finally(() => setLoadingStatus(false));
   }, [open, adminToken]);
 
   useEffect(() => {
@@ -454,6 +454,17 @@ export function AdminDashboardModal({
           </div>
         ) : (
           <div>
+            {/* Shared Cloud Storage Notice */}
+            {adminStatus?.storageWarning ? (
+              <div className="px-6 py-2.5 bg-[#4C0519]/40 border-b border-[#881337] text-xs text-[#FDA4AF]">
+                {adminStatus.storageWarning}
+              </div>
+            ) : adminStatus?.storage === 'cloud' ? (
+              <div className="px-6 py-2.5 bg-[#09090C] border-b border-[#1F1F25] text-xs text-[#A1A1AA]">
+                Shared cloud library connected · Every game you publish here is instantly visible to all visitors.
+              </div>
+            ) : null}
+
             {/* Dashboard Tabs */}
             <div className="px-6 py-3 bg-[#09090C] border-b border-[#1F1F25] flex flex-wrap items-center justify-between gap-3">
               <div className="inline-flex items-center gap-1 p-1 bg-[#141418] border border-[#222228] rounded-lg">

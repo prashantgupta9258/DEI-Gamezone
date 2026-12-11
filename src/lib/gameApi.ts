@@ -9,6 +9,8 @@ export interface AdminStatus {
   configured: boolean;
   mode: 'env' | 'claimed' | 'setup';
   authenticated: boolean;
+  storage?: 'cloud' | 'local';
+  storageWarning?: string | null;
 }
 
 export interface AdminSession {

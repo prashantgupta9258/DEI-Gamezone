@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Lock, Play, Plus, Search, ShieldCheck } from 'lucide-react';
+import { Lock, Play, Plus, Search } from 'lucide-react';
 import { AdminDashboardModal } from './components/AdminDashboardModal';
 import { GameCard } from './components/GameCard';
 import { GamePlayerModal } from './components/GamePlayerModal';
@@ -63,7 +63,37 @@ export default function App() {
 
   useEffect(() => {
     void loadCatalog();
+    if (window.location.hash === '#admin') {
+      setAdminOpen(true);
+    }
+    const onFocus = () => {
+      void loadCatalog();
+    };
+    const onHashChange = () => {
+      if (window.location.hash === '#admin') {
+        setAdminOpen(true);
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('hashchange', onHashChange);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('hashchange', onHashChange);
+    };
   }, [loadCatalog]);
+
+  // Open shared game link (?game=<id>) automatically once games load
+  useEffect(() => {
+    if (loadingGames || games.length === 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const sharedId = params.get('game');
+    if (sharedId) {
+      const found = games.find((g) => g.id === sharedId);
+      if (found) {
+        setActiveGame(found);
+      }
+    }
+  }, [loadingGames, games]);
 
   const handleAdminAuthenticated = (token: string) => {
     setAdminToken(token);
@@ -85,34 +115,22 @@ export default function App() {
     }
     if (existing) {
       const updated = await adminUpdateGame(adminToken, existing.id, input);
-      setGames((prev) =>
-        prev.map((g) => {
-          if (g.id === updated.id) return updated;
-          if (updated.featured && g.featured) return { ...g, featured: false };
-          return g;
-        })
-      );
       showNotice(`Updated "${updated.title}".`);
     } else {
       const created = await adminCreateGame(adminToken, input);
-      setGames((prev) => {
-        const cleaned = created.featured
-          ? prev.map((g) => (g.featured ? { ...g, featured: false } : g))
-          : prev;
-        return [created, ...cleaned];
-      });
-      showNotice(`Published "${created.title}" on DEI Gamezone.`);
+      showNotice(`Published "${created.title}" for all players.`);
     }
+    await loadCatalog();
   };
 
   const handleDeleteGame = async (game: GameRecord) => {
     if (!adminToken) return;
     await adminDeleteGame(adminToken, game.id);
-    setGames((prev) => prev.filter((g) => g.id !== game.id));
     if (activeGame?.id === game.id) {
       setActiveGame(null);
     }
     showNotice(`Removed "${game.title}".`);
+    await loadCatalog();
   };
 
   const handleSeedStarter = async () => {
@@ -219,23 +237,25 @@ export default function App() {
             </a>
           </nav>
 
-          {/* Zone 3: Single Primary Action */}
+          {/* Zone 3: Single Primary Action (Player-First) */}
           <div className="flex items-center shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setEditingGame(null);
-                setAdminOpen(true);
-              }}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#E11D48] hover:bg-[#F43F5E] rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-white"
-            >
-              {adminToken ? (
-                <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-              ) : (
-                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-              )}
-              Admin Panel
-            </button>
+            {featuredGame ? (
+              <button
+                type="button"
+                onClick={() => handlePlayGame(featuredGame)}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#E11D48] hover:bg-[#F43F5E] rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-white"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+                Play Now
+              </button>
+            ) : (
+              <a
+                href="#library"
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#E11D48] hover:bg-[#F43F5E] rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-white"
+              >
+                Explore Games
+              </a>
+            )}
           </div>
         </div>
       </header>
@@ -399,19 +419,33 @@ export default function App() {
                 </p>
               </div>
 
-              {adminToken && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingGame(null);
-                    setAdminOpen(true);
-                  }}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium text-white bg-[#E11D48] hover:bg-[#F43F5E] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start md:self-auto"
-                >
-                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                  Upload New Game
-                </button>
-              )}
+              <div className="flex items-center gap-2.5 self-start md:self-auto">
+                {adminToken ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingGame(null);
+                      setAdminOpen(true);
+                    }}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium text-white bg-[#E11D48] hover:bg-[#F43F5E] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    Upload New Game
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingGame(null);
+                      setAdminOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#A1A1AA] hover:text-white bg-[#0F0F12] hover:bg-[#18181D] border border-[#222228] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                    Admin Login
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Filter & Search Controls */}
@@ -636,7 +670,15 @@ export default function App() {
         onSeedStarter={handleSeedStarter}
       />
 
-      <GamePlayerModal game={activeGame} onClose={() => setActiveGame(null)} />
+      <GamePlayerModal
+        game={activeGame}
+        onClose={() => {
+          setActiveGame(null);
+          if (window.location.search.includes('game=')) {
+            window.history.replaceState(null, '', window.location.pathname + window.location.hash);
+          }
+        }}
+      />
     </div>
   );
 }

@@ -89,9 +89,9 @@ export function GamePlayerModal({ game, onClose }: GamePlayerModalProps) {
   };
 
   const handleCopyLink = async () => {
-    const linkToCopy = isBuiltIn ? window.location.href : game.playUrl;
+    const shareUrl = `${window.location.origin}${window.location.pathname}?game=${encodeURIComponent(game.id)}`;
     try {
-      await navigator.clipboard.writeText(linkToCopy);
+      await navigator.clipboard.writeText(shareUrl);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
