@@ -1,11 +1,24 @@
-<div align="center">
+# DEI Gamezone
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+A curated web game platform where administrators upload games (name, gameplay link, poster photo, and details) and visitors can instantly play them in full screen with zero sign-up.
 
-  <h1>Built with AI Studio</h2>
+## Deploy to Vercel via GitHub
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+1. **Push this repository to GitHub.**
+2. **Import the GitHub repo in [Vercel](https://vercel.com/new).**
+   - Framework Preset: **Vite** (configured automatically by `vercel.json`)
+   - Build Command: `npm run build`
+   - Output Directory: `dist`
+3. **Add Environment Variables in Vercel (`Project Settings → Environment Variables`):**
+   - `ADMIN_DASHBOARD_PASSWORD` — your secret password for unlocking the Admin Panel.
+   - **Recommended for permanent game storage on Vercel:** Connect **Upstash Redis** from the Vercel Storage tab (automatically sets `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` or `KV_REST_API_URL` and `KV_REST_API_TOKEN`). Without Redis connected, Vercel serverless instances fall back to temporary `/tmp` storage.
+4. **Deploy.** Your site and `/api/*` endpoints will run automatically on Vercel.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Local Development
 
-</div>
+```bash
+npm install
+npm run dev
+```
+
+Open `http://localhost:3000`.

@@ -1,0 +1,158 @@
+{
+  "entities": {
+    "Game": {
+      "title": "Game",
+      "description": "A playable game entry with its gameplay link, poster reference, metadata, and launch count.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Display title of the game.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "playUrl": {
+          "type": "string",
+          "description": "Direct gameplay link (https/http URL or builtin demo identifier).",
+          "minLength": 4,
+          "maxLength": 500,
+          "pattern": "^(https?://|builtin://)[A-Za-z0-9\\-._~:/?#\\[\\]@!$&'()*+,;=%]+$"
+        },
+        "posterUrl": {
+          "type": "string",
+          "description": "External poster image URL or built-in asset path (empty when using uploaded poster).",
+          "minLength": 0,
+          "maxLength": 500,
+          "pattern": "^(|https?://[A-Za-z0-9\\-._~:/?#\\[\\]@!$&'()*+,;=%]+|/src/assets/images/[A-Za-z0-9_\\-./]+)$"
+        },
+        "hasUploadedPoster": {
+          "type": "boolean",
+          "description": "Indicates whether the game uses an uploaded poster stored in gamePosters/{gameId}."
+        },
+        "genre": {
+          "type": "string",
+          "description": "Primary genre category for filtering.",
+          "enum": ["Action", "Arcade", "Puzzle", "Racing", "Strategy", "RPG", "Other"]
+        },
+        "description": {
+          "type": "string",
+          "description": "Short description or controls summary for the game.",
+          "minLength": 0,
+          "maxLength": 280
+        },
+        "visibility": {
+          "type": "string",
+          "description": "Controls whether anyone can view and play the game or only the owner.",
+          "enum": ["public", "private"]
+        },
+        "featured": {
+          "type": "boolean",
+          "description": "Whether this game is highlighted in the showcase hero."
+        },
+        "playCount": {
+          "type": "integer",
+          "description": "Number of recorded launches for this game."
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Immutable Firebase Auth UID of the creator who uploaded this game.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "description": "Display name of the game creator.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the game was published."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the game was last updated."
+        }
+      },
+      "required": [
+        "title",
+        "playUrl",
+        "posterUrl",
+        "hasUploadedPoster",
+        "genre",
+        "description",
+        "visibility",
+        "featured",
+        "playCount",
+        "ownerId",
+        "ownerName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GamePoster": {
+      "title": "GamePoster",
+      "description": "Compressed uploaded poster image linked 1-to-1 with a game document.",
+      "type": "object",
+      "properties": {
+        "gameId": {
+          "type": "string",
+          "description": "ID of the parent game document.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Immutable Firebase Auth UID of the creator.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "posterData": {
+          "type": "string",
+          "description": "Compressed base64 data URI of the uploaded game poster.",
+          "minLength": 22,
+          "maxLength": 260000,
+          "pattern": "^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$"
+        },
+        "mimeType": {
+          "type": "string",
+          "description": "MIME type of the compressed poster image.",
+          "enum": ["image/jpeg", "image/png", "image/webp"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the poster was uploaded."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the poster was last replaced."
+        }
+      },
+      "required": [
+        "gameId",
+        "ownerId",
+        "posterData",
+        "mimeType",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/games/{gameId}": {
+      "schema": { "$ref": "#/entities/Game" },
+      "description": "Primary catalog of uploaded games with gameplay links, metadata, and launch counts."
+    },
+    "/gamePosters/{gameId}": {
+      "schema": { "$ref": "#/entities/GamePoster" },
+      "description": "Separated uploaded poster image blobs referenced by games with hasUploadedPoster=true."
+    }
+  }
+}

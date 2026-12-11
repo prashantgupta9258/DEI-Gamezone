@@ -1,0 +1,223 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidGenre(genre) {
+      return genre in ['Action', 'Arcade', 'Puzzle', 'Racing', 'Strategy', 'RPG', 'Other'];
+    }
+
+    function isValidVisibility(visibility) {
+      return visibility in ['public', 'private'];
+    }
+
+    function isValidMimeType(mimeType) {
+      return mimeType in ['image/jpeg', 'image/png', 'image/webp'];
+    }
+
+    // Validation Blueprint: Game (synchronized verbatim with firebase-blueprint.json)
+    function isValidGame(data) {
+      return data.keys().hasAll([
+        'title',
+        'playUrl',
+        'posterUrl',
+        'hasUploadedPoster',
+        'genre',
+        'description',
+        'visibility',
+        'featured',
+        'playCount',
+        'ownerId',
+        'ownerName',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'title',
+        'playUrl',
+        'posterUrl',
+        'hasUploadedPoster',
+        'genre',
+        'description',
+        'visibility',
+        'featured',
+        'playCount',
+        'ownerId',
+        'ownerName',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+      && data.playUrl is string && data.playUrl.size() >= 4 && data.playUrl.size() <= 500
+      && data.playUrl.matches('^(https?://|builtin://)[A-Za-z0-9\\-._~:/?#\\[\\]@!$&\'()*+,;=%]+$')
+      && data.posterUrl is string && data.posterUrl.size() >= 0 && data.posterUrl.size() <= 500
+      && data.posterUrl.matches('^(|https?://[A-Za-z0-9\\-._~:/?#\\[\\]@!$&\'()*+,;=%]+|/src/assets/images/[A-Za-z0-9_\\-./]+)$')
+      && data.hasUploadedPoster is bool
+      && (data.hasUploadedPoster == true || data.posterUrl.size() >= 1)
+      && data.genre is string && isValidGenre(data.genre)
+      && data.description is string && data.description.size() >= 0 && data.description.size() <= 280
+      && data.visibility is string && isValidVisibility(data.visibility)
+      && data.featured is bool
+      && data.playCount is int && data.playCount >= 0 && data.playCount <= 10000000
+      && isValidId(data.ownerId)
+      && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: GamePoster (synchronized verbatim with firebase-blueprint.json)
+    function isValidGamePoster(data, gameId) {
+      return data.keys().hasAll([
+        'gameId',
+        'ownerId',
+        'posterData',
+        'mimeType',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'gameId',
+        'ownerId',
+        'posterData',
+        'mimeType',
+        'createdAt',
+        'updatedAt'
+      ])
+      && isValidId(data.gameId) && data.gameId == gameId
+      && isValidId(data.ownerId)
+      && data.posterData is string && data.posterData.size() >= 22 && data.posterData.size() <= 260000
+      && data.posterData.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$')
+      && data.mimeType is string && isValidMimeType(data.mimeType)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // Action predicates for Games
+    function isOwnerEditGameAction(gameId) {
+      return existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().playCount == existing().playCount
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'playUrl',
+          'posterUrl',
+          'hasUploadedPoster',
+          'genre',
+          'description',
+          'visibility',
+          'featured',
+          'updatedAt'
+        ])
+        && (
+          incoming().hasUploadedPoster == false
+          || existsAfter(/databases/$(database)/documents/gamePosters/$(gameId))
+        );
+    }
+
+    function isIncrementPlayCountAction() {
+      return (existing().visibility == 'public' || existing().ownerId == request.auth.uid)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().playCount == existing().playCount + 1
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'updatedAt']);
+    }
+
+    // Collection: /games/{gameId}
+    match /games/{gameId} {
+      allow get: if isValidId(gameId)
+        && (existing().visibility == 'public' || (isSignedIn() && existing().ownerId == request.auth.uid));
+
+      allow list: if existing().visibility == 'public'
+        || (isSignedIn() && existing().ownerId == request.auth.uid);
+
+      allow create: if isVerifiedUser()
+        && isValidId(gameId)
+        && isValidGame(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().playCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          incoming().hasUploadedPoster == false
+          || existsAfter(/databases/$(database)/documents/gamePosters/$(gameId))
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(gameId)
+        && isValidGame(incoming())
+        && (
+          isOwnerEditGameAction(gameId)
+          || isIncrementPlayCountAction()
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(gameId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // Collection: /gamePosters/{gameId}
+    match /gamePosters/{gameId} {
+      allow get: if isValidId(gameId)
+        && exists(/databases/$(database)/documents/games/$(gameId))
+        && (
+          get(/databases/$(database)/documents/games/$(gameId)).data.visibility == 'public'
+          || (isSignedIn() && existing().ownerId == request.auth.uid)
+        );
+
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(gameId)
+        && isValidGamePoster(incoming(), gameId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/games/$(gameId))
+        && getAfter(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+
+      allow update: if isVerifiedUser()
+        && isValidId(gameId)
+        && isValidGamePoster(incoming(), gameId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().gameId == existing().gameId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['posterData', 'mimeType', 'updatedAt'])
+        && exists(/databases/$(database)/documents/games/$(gameId))
+        && get(/databases/$(database)/documents/games/$(gameId)).data.ownerId == request.auth.uid;
+
+      allow delete: if isVerifiedUser()
+        && isValidId(gameId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}

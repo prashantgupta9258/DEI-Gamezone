@@ -1,0 +1,6 @@
+{
+  "name": "ArcadeDeck",
+  "description": "Connect, showcase, and launch all your games in one platform by uploading a gameplay link and game poster.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
